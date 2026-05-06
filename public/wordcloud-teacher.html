@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>老師端 — 課堂文字雲</title>
+<link rel="stylesheet" href="styles.css">
+<script src="https://cdn.jsdelivr.net/npm/wordcloud@1.2.2/src/wordcloud2.min.js"></script>
+</head>
+<body>
+<div class="container">
+  <h1>☁️ 文字雲（老師端）</h1>
+  <p><a href="index.html">← 回首頁</a></p>
+
+  <div id="create-card" class="card">
+    <h2>建立場次</h2>
+    <label for="prompt">提示語</label>
+    <input type="text" id="prompt" placeholder="例如：用一個詞形容今天的課" value="">
+    <button id="create-btn">建立場次</button>
+    <div id="create-status"></div>
+  </div>
+
+  <div id="live-card" class="card" style="display:none;">
+    <h2>場次進行中</h2>
+    <p class="muted">告訴學生這組代碼，請他們到學生端輸入：</p>
+    <div class="vote-code" id="cloud-code">------</div>
+
+    <div id="prompt-display" style="font-size:1.2rem; margin:16px 0; padding:16px; background:#0f172a; border-radius:8px;"></div>
+
+    <canvas id="wordcloud-canvas" width="900" height="500" style="background:#0f172a; border-radius:8px; width:100%; max-width:900px; height:auto; display:block; margin:8px auto;"></canvas>
+
+    <div class="total" id="total">尚無投稿</div>
+    <details style="margin-top:16px;">
+      <summary class="muted" style="cursor:pointer;">展開詞頻清單</summary>
+      <ul id="word-list" style="margin-top:8px; padding-left:24px; line-height:1.8;"></ul>
+    </details>
+
+    <div class="row" style="margin-top:20px;">
+      <button id="end-btn" class="danger">結束場次</button>
+      <button id="new-btn">建立新場次</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import { db } from "./firebase-config.js";
+import {
+  doc, setDoc, getDoc, onSnapshot, serverTimestamp, updateDoc
+} from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
+
+const $ = id => document.getElementById(id);
+const PALETTE = ["#ef4444","#f59e0b","#10b981","#8b5cf6","#3b82f6","#ec4899","#14b8a6","#f97316","#fbbf24","#60a5fa"];
+
+function genCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let s = "";
+  for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  return s;
+}
+
+let unsub = null;
+let currentId = null;
+
+$("create-btn").addEventListener("click", async () => {
+  const prompt = $("prompt").value.trim();
+  if (!prompt) {
+    $("create-status").innerHTML = '<div class="status error">請填提示語</div>';
+    return;
+  }
+  const code = genCode();
+  $("create-btn").disabled = true;
+  $("create-status").innerHTML = '<div class="status info">建立中…</div>';
+  try {
+    await setDoc(doc(db, "wordclouds", code), {
+      prompt, active: true, createdAt: serverTimestamp(), submissions: {}
+    });
+    currentId = code;
+    showLive(code, prompt);
+  } catch (err) {
+    $("create-status").innerHTML = `<div class="status error">建立失敗：${err.message}</div>`;
+    $("create-btn").disabled = false;
+  }
+});
+
+function showLive(code, prompt) {
+  $("create-card").style.display = "none";
+  $("live-card").style.display = "block";
+  $("cloud-code").textContent = code;
+  $("prompt-display").textContent = "提示：" + prompt;
+
+  if (unsub) unsub();
+  unsub = onSnapshot(doc(db, "wordclouds", code), snap => {
+    const data = snap.data();
+    if (!data) return;
+    const subs = data.submissions || {};
+    const counts = {};
+    Object.values(subs).forEach(w => {
+      const word = String(w).trim();
+      if (word) counts[word] = (counts[word] || 0) + 1;
+    });
+    const list = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    const total = Object.keys(subs).length;
+    $("total").textContent = total === 0 ? "尚無投稿" : `已收到 ${total} 字（${list.length} 個不重複詞）`;
+
+    const canvas = $("wordcloud-canvas");
+    if (list.length > 0 && typeof WordCloud !== "undefined") {
+      WordCloud(canvas, {
+        list,
+        gridSize: 8,
+        weightFactor: word => Math.max(16, 12 + word * 14),
+        fontFamily: '"Microsoft JhengHei", "PingFang TC", sans-serif',
+        color: () => PALETTE[Math.floor(Math.random() * PALETTE.length)],
+        backgroundColor: '#0f172a',
+        rotateRatio: 0.3,
+        rotationSteps: 2,
+        shuffle: false,
+        drawOutOfBound: false,
+        shrinkToFit: true
+      });
+    } else {
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    $("word-list").innerHTML = list.slice(0, 30).map(([w, c]) =>
+      `<li>${w} <span class="muted">×${c}</span></li>`
+    ).join("");
+  });
+}
+
+$("end-btn").addEventListener("click", async () => {
+  if (!currentId) return;
+  if (!confirm("確定結束場次？學生將無法再投稿。")) return;
+  await updateDoc(doc(db, "wordclouds", currentId), { active: false });
+  $("end-btn").disabled = true;
+  $("end-btn").textContent = "已結束";
+});
+
+$("new-btn").addEventListener("click", () => {
+  if (unsub) { unsub(); unsub = null; }
+  currentId = null;
+  $("live-card").style.display = "none";
+  $("create-card").style.display = "block";
+  $("create-btn").disabled = false;
+  $("create-status").innerHTML = "";
+  $("prompt").value = "";
+  $("end-btn").disabled = false;
+  $("end-btn").textContent = "結束場次";
+});
+
+// 若網址有 ?code=XXXXXX，直接進入該場次的觀看畫面
+const urlParams = new URLSearchParams(window.location.search);
+const watchCode = urlParams.get("code");
+if (watchCode) {
+  const code = watchCode.toUpperCase();
+  try {
+    const snap = await getDoc(doc(db, "wordclouds", code));
+    if (snap.exists()) {
+      const data = snap.data();
+      currentId = code;
+      showLive(code, data.prompt || "—");
+    } else {
+      $("create-status").innerHTML = `<div class="status error">找不到場次代碼 ${code}</div>`;
+    }
+  } catch (err) {
+    $("create-status").innerHTML = `<div class="status error">載入失敗：${err.message}</div>`;
+  }
+}
+</script>
+</body>
+</html>

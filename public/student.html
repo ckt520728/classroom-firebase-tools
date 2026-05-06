@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>學生端 — 課堂即時投票</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="container">
+  <h1>👨‍🎓 學生端</h1>
+  <p><a href="index.html">← 回首頁</a></p>
+
+  <div id="join-card" class="card">
+    <h2>加入投票</h2>
+    <label for="code">投票代碼（老師會公布 6 碼）</label>
+    <input type="text" id="code" placeholder="例如：A3K7P9" maxlength="6" style="text-transform:uppercase; letter-spacing:0.3rem; font-size:1.4rem; text-align:center;">
+    <label for="classCode">班級代號</label>
+    <input type="text" id="classCode" placeholder="例如：301">
+    <label for="seat">座號</label>
+    <input type="number" id="seat" placeholder="例如：12" min="1" max="99">
+    <button id="join-btn">進入投票</button>
+    <div id="join-status"></div>
+  </div>
+
+  <div id="vote-card" class="card" style="display:none;">
+    <h2 id="vote-question">—</h2>
+    <p class="muted" id="vote-meta"></p>
+    <div class="vote-buttons" id="vote-buttons"></div>
+    <div id="vote-status"></div>
+    <button id="leave-btn" style="margin-top:24px; background:#475569;">離開</button>
+  </div>
+</div>
+
+<script type="module">
+import { db } from "./firebase-config.js";
+import {
+  doc, getDoc, onSnapshot, updateDoc
+} from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
+
+const $ = id => document.getElementById(id);
+
+let unsubscribe = null;
+let voteId = null;
+let studentKey = null;
+let currentChoice = null;
+
+$("code").addEventListener("input", e => {
+  e.target.value = e.target.value.toUpperCase();
+});
+
+$("join-btn").addEventListener("click", async () => {
+  const code = $("code").value.trim().toUpperCase();
+  const classCode = $("classCode").value.trim();
+  const seat = $("seat").value.trim();
+
+  if (!code || code.length !== 6) {
+    $("join-status").innerHTML = '<div class="status error">投票代碼必須 6 碼</div>';
+    return;
+  }
+  if (!classCode || !seat) {
+    $("join-status").innerHTML = '<div class="status error">請填班級代號與座號</div>';
+    return;
+  }
+
+  $("join-btn").disabled = true;
+  $("join-status").innerHTML = '<div class="status info">加入中…</div>';
+
+  try {
+    const snap = await getDoc(doc(db, "votes", code));
+    if (!snap.exists()) {
+      $("join-status").innerHTML = '<div class="status error">找不到這組投票代碼</div>';
+      $("join-btn").disabled = false;
+      return;
+    }
+    voteId = code;
+    studentKey = `${classCode}-${seat}`;
+    showVote(snap.data());
+  } catch (err) {
+    $("join-status").innerHTML = `<div class="status error">加入失敗：${err.message}</div>`;
+    $("join-btn").disabled = false;
+  }
+});
+
+function showVote(data) {
+  $("join-card").style.display = "none";
+  $("vote-card").style.display = "block";
+  $("vote-question").textContent = data.question || "—";
+  $("vote-meta").textContent = `代碼 ${voteId}　|　${studentKey}`;
+
+  const btns = $("vote-buttons");
+  btns.innerHTML = "";
+  ["A","B","C","D"].forEach((k, i) => {
+    const label = (data.options || [])[i] || k;
+    btns.innerHTML += `<button class="${k}" data-key="${k}">${k}<br><span style="font-size:1rem; font-weight:400;">${label}</span></button>`;
+  });
+  btns.querySelectorAll("button").forEach(btn => {
+    btn.addEventListener("click", () => submitVote(btn.dataset.key));
+  });
+
+  if (unsubscribe) unsubscribe();
+  unsubscribe = onSnapshot(doc(db, "votes", voteId), snap => {
+    const d = snap.data();
+    if (!d) return;
+    if (d.active === false) {
+      btns.querySelectorAll("button").forEach(b => b.disabled = true);
+      $("vote-status").innerHTML = '<div class="status info">投票已結束</div>';
+    }
+    const my = (d.responses || {})[studentKey];
+    if (my) {
+      currentChoice = my;
+      btns.querySelectorAll("button").forEach(b => {
+        b.classList.toggle("selected", b.dataset.key === my);
+      });
+    }
+  });
+}
+
+async function submitVote(choice) {
+  if (!voteId || !studentKey) return;
+  $("vote-status").innerHTML = '<div class="status info">送出中…</div>';
+  try {
+    await updateDoc(doc(db, "votes", voteId), {
+      [`responses.${studentKey}`]: choice
+    });
+    currentChoice = choice;
+    $("vote-status").innerHTML = `<div class="status ok">✅ 已送出 ${choice}（可重選覆蓋）</div>`;
+  } catch (err) {
+    $("vote-status").innerHTML = `<div class="status error">送出失敗：${err.message}</div>`;
+  }
+}
+
+$("leave-btn").addEventListener("click", () => {
+  if (unsubscribe) { unsubscribe(); unsubscribe = null; }
+  voteId = null; studentKey = null; currentChoice = null;
+  $("vote-card").style.display = "none";
+  $("join-card").style.display = "block";
+  $("join-btn").disabled = false;
+  $("join-status").innerHTML = "";
+  $("vote-status").innerHTML = "";
+});
+
+// 若網址有 ?code=XXXXXX，預填代碼欄位
+const urlParams = new URLSearchParams(window.location.search);
+const codeParam = urlParams.get("code");
+if (codeParam) {
+  $("code").value = codeParam.toUpperCase();
+  $("classCode").focus();
+}
+</script>
+</body>
+</html>

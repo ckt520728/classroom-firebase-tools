@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>學生端 — 課堂文字雲</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="container">
+  <h1>☁️ 文字雲（學生端）</h1>
+  <p><a href="index.html">← 回首頁</a></p>
+
+  <div id="join-card" class="card">
+    <h2>加入場次</h2>
+    <label for="code">場次代碼（老師會公布 6 碼）</label>
+    <input type="text" id="code" placeholder="例如：A3K7P9" maxlength="6" style="text-transform:uppercase; letter-spacing:0.3rem; font-size:1.4rem; text-align:center;">
+    <label for="classCode">班級代號</label>
+    <input type="text" id="classCode" placeholder="例如：301">
+    <label for="seat">座號</label>
+    <input type="number" id="seat" placeholder="例如：12" min="1" max="99">
+    <button id="join-btn">加入</button>
+    <div id="join-status"></div>
+  </div>
+
+  <div id="word-card" class="card" style="display:none;">
+    <h2 id="prompt-text">—</h2>
+    <p class="muted" id="meta-text"></p>
+    <label for="word">送一個詞（最多 20 字）</label>
+    <input type="text" id="word" placeholder="例如：充實" maxlength="20">
+    <button id="submit-btn">送出</button>
+    <div id="submit-status"></div>
+    <button id="leave-btn" style="margin-top:24px; background:#475569;">離開</button>
+  </div>
+</div>
+
+<script type="module">
+import { db } from "./firebase-config.js";
+import {
+  doc, getDoc, onSnapshot, updateDoc
+} from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
+
+const $ = id => document.getElementById(id);
+let unsub = null;
+let cloudId = null;
+let studentKey = null;
+
+$("code").addEventListener("input", e => { e.target.value = e.target.value.toUpperCase(); });
+
+$("join-btn").addEventListener("click", async () => {
+  const code = $("code").value.trim().toUpperCase();
+  const classCode = $("classCode").value.trim();
+  const seat = $("seat").value.trim();
+  if (!code || code.length !== 6) {
+    $("join-status").innerHTML = '<div class="status error">代碼必須 6 碼</div>'; return;
+  }
+  if (!classCode || !seat) {
+    $("join-status").innerHTML = '<div class="status error">請填班級代號與座號</div>'; return;
+  }
+  $("join-btn").disabled = true;
+  $("join-status").innerHTML = '<div class="status info">加入中…</div>';
+  try {
+    const snap = await getDoc(doc(db, "wordclouds", code));
+    if (!snap.exists()) {
+      $("join-status").innerHTML = '<div class="status error">找不到這個場次代碼</div>';
+      $("join-btn").disabled = false; return;
+    }
+    cloudId = code;
+    studentKey = `${classCode}-${seat}`;
+    showWordForm(snap.data());
+  } catch (err) {
+    $("join-status").innerHTML = `<div class="status error">加入失敗：${err.message}</div>`;
+    $("join-btn").disabled = false;
+  }
+});
+
+function showWordForm(data) {
+  $("join-card").style.display = "none";
+  $("word-card").style.display = "block";
+  $("prompt-text").textContent = data.prompt || "—";
+  $("meta-text").textContent = `代碼 ${cloudId}　|　${studentKey}`;
+
+  if (unsub) unsub();
+  unsub = onSnapshot(doc(db, "wordclouds", cloudId), snap => {
+    const d = snap.data(); if (!d) return;
+    if (d.active === false) {
+      $("submit-btn").disabled = true;
+      $("word").disabled = true;
+      $("submit-status").innerHTML = '<div class="status info">場次已結束</div>';
+    }
+    const my = (d.submissions || {})[studentKey];
+    if (my) {
+      $("word").value = my;
+    }
+  });
+}
+
+$("submit-btn").addEventListener("click", async () => {
+  const word = $("word").value.trim();
+  if (!word) {
+    $("submit-status").innerHTML = '<div class="status error">請輸入一個詞</div>'; return;
+  }
+  if (!cloudId || !studentKey) return;
+  $("submit-status").innerHTML = '<div class="status info">送出中…</div>';
+  try {
+    await updateDoc(doc(db, "wordclouds", cloudId), {
+      [`submissions.${studentKey}`]: word
+    });
+    $("submit-status").innerHTML = `<div class="status ok">✅ 已送出「${word}」（可重送覆蓋）</div>`;
+  } catch (err) {
+    $("submit-status").innerHTML = `<div class="status error">送出失敗：${err.message}</div>`;
+  }
+});
+
+$("leave-btn").addEventListener("click", () => {
+  if (unsub) { unsub(); unsub = null; }
+  cloudId = null; studentKey = null;
+  $("word-card").style.display = "none";
+  $("join-card").style.display = "block";
+  $("join-btn").disabled = false;
+  $("join-status").innerHTML = "";
+  $("submit-status").innerHTML = "";
+  $("word").value = "";
+  $("submit-btn").disabled = false;
+  $("word").disabled = false;
+});
+
+// 若網址有 ?code=XXXXXX，預填代碼
+const urlParams = new URLSearchParams(window.location.search);
+const codeParam = urlParams.get("code");
+if (codeParam) {
+  $("code").value = codeParam.toUpperCase();
+  $("classCode").focus();
+}
+</script>
+</body>
+</html>
